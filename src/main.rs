@@ -1,3 +1,6 @@
+/// TODO:
+/// - remove leading/trailing puctuation from all types of matches
+/// - add checks for NASA/N.A.S.A
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -17,6 +20,7 @@ enum ErrorKind {
     HyphenInsteadOfSpace,
     MissingHyphenation,
     ExtraSpaceTypo,
+    ExtraHyphenTypo,
     Typo,
 }
 
@@ -68,52 +72,29 @@ fn aggregate_errors(issues: Vec<StyleIssue>) -> Vec<StyleIssueAggregate> {
 
     let mut aggregates: Vec<StyleIssueAggregate> = map.into_values().collect();
 
-    // Now merge overlapping spans
-    let mut merged = Vec::new();
-    let mut used = vec![false; aggregates.len()];
+    // Sort by span start position
+    aggregates.sort_by_key(|agg| agg.span[0]);
 
-    for i in 0..aggregates.len() {
-        if used[i] {
-            continue;
-        }
+    // Merge overlapping spans in a single pass
+    let mut merged: Vec<StyleIssueAggregate> = Vec::new();
 
-        let mut current = aggregates[i].clone();
-        used[i] = true;
+    for agg in aggregates {
+        if let Some(last) = merged.last_mut() {
+            if spans_overlap(last.span, agg.span) {
+                // Merge into the last aggregate
+                last.span = merge_spans(last.span, agg.span);
+                last.errors.extend(&agg.errors);
 
-        // Keep merging until no more overlaps found
-        let mut found_overlap = true;
-        while found_overlap {
-            found_overlap = false;
-
-            for j in 0..aggregates.len() {
-                if used[j] {
-                    continue;
+                // Use the longer contents/suggestion
+                if agg.contents.len() > last.contents.len() {
+                    last.contents = agg.contents;
+                    last.suggestion = agg.suggestion;
                 }
-
-                if spans_overlap(current.span, aggregates[j].span) {
-                    // Merge the spans
-                    current.span = merge_spans(current.span, aggregates[j].span);
-
-                    // Merge the errors
-                    current.errors.extend(&aggregates[j].errors);
-
-                    // Use the longer contents/suggestion (or could use other logic)
-                    if aggregates[j].contents.len() > current.contents.len() {
-                        current.contents = aggregates[j].contents.clone();
-                        current.suggestion = aggregates[j].suggestion.clone();
-                    }
-
-                    used[j] = true;
-                    found_overlap = true;
-                }
+                continue;
             }
         }
-
-        merged.push(current);
+        merged.push(agg);
     }
-
-    // Sort by span start position for consistent output
-    merged.sort_by_key(|agg| agg.span[0]);
 
     merged
 }
@@ -177,68 +158,61 @@ fn main() {
 fn find_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
     let mut all_issues = HashSet::new();
 
-    all_issues.extend(typo_errors(rule, test_str));
+    all_issues.extend(check_typo_errors(rule, test_str));
     all_issues.extend(check_for_missing_hyphens(rule, test_str));
     all_issues.extend(check_extra_space_typo(rule, test_str));
     all_issues.extend(check_hyphen_instead_of_space(rule, test_str));
-    all_issues.extend(capitalisation(rule, test_str));
+    all_issues.extend(check_capitalisation(rule, test_str));
     all_issues.into_iter().collect()
 }
 
-fn capitalisation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
+fn check_capitalisation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
     if rule.to_lowercase() == rule {
         return vec![];
     }
     let mut issues = vec![];
-    // let sentences = test_str.split_terminator(".");
-    let words = test_str.split_whitespace();
+    let words = test_str.split(" ");
     let check = rule.to_lowercase();
-    for (i, word) in words.clone().enumerate() {
-        if word.to_lowercase() == check {
+    let mut left = 0;
+    for word in words {
+        let (w, _, _) = remove_punctuation_and_white_space(word);
+        if w.to_lowercase() == check {
             if word != rule {
                 let issue = StyleIssue {
-                    contents: word.to_string(),
+                    contents: w.to_string(),
                     suggestion: rule.to_string(),
-                    span: [i, i + word.len()],
+                    span: [left, left + word.len()],
                     error: ErrorKind::Capitalisation,
                 };
                 issues.push(issue);
             }
         }
+        left += word.len() + 1;
     }
 
     issues
 }
 
-fn typo_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
-    if rule.contains("-") {
-        return vec![];
-    }
+fn check_typo_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
     let mut errors = vec![];
 
     let words: Vec<&str> = test_str.split(' ').collect();
     let mut word_pos = 0;
-
     for word in words {
         let word_start = word_pos;
         let word_end = word_start + word.len();
         word_pos = word_end + 1; // +1 for the space
+        let (w, l, r) = remove_punctuation_and_white_space(word);
 
-        // Skip words that contain hyphens (they're handled by hyphen_errors)
-        if word.contains("-") {
-            continue;
-        }
-
-        if compare_to_rule(&rule.to_lowercase(), &word.to_lowercase()) {
+        if is_levenshtein_distance_err(&rule.to_lowercase(), &w.to_lowercase()) {
             errors.push(StyleIssue {
-                contents: word.to_string(),
+                contents: w.to_string(),
                 suggestion: rule.to_string(),
-                span: [word_start, word_end],
+                span: [word_start + l, word_end - r],
                 error: ErrorKind::Typo,
             });
         }
     }
-
     errors
 }
 fn check_for_missing_hyphens(rule: &str, test_str: &str) -> Vec<StyleIssue> {
@@ -261,7 +235,8 @@ fn check_for_missing_hyphens(rule: &str, test_str: &str) -> Vec<StyleIssue> {
                 continue;
             }
             let contents = check_this.join(" ");
-            if compare_to_rule(rule, &contents) {
+            let (w, l, r) = remove_punctuation_and_white_space(&contents);
+            if is_levenshtein_distance_err(rule, w) {
                 // Calculate position of first word in window
                 let start = sentence_offset
                     + word_offset
@@ -269,9 +244,9 @@ fn check_for_missing_hyphens(rule: &str, test_str: &str) -> Vec<StyleIssue> {
                 let end = start + contents.len();
 
                 issues.push(StyleIssue {
-                    contents,
+                    contents: w.to_string(),
                     suggestion: rule.to_string(),
-                    span: [start, end],
+                    span: [start + l, end - r],
                     error: ErrorKind::MissingHyphenation,
                 });
             }
@@ -281,14 +256,16 @@ fn check_for_missing_hyphens(rule: &str, test_str: &str) -> Vec<StyleIssue> {
         word_offset = 0;
         for (i, contents) in words.iter().enumerate() {
             if !contents.contains("-") {
-                if compare_to_rule(rule, contents) {
+                let (w, l, r) = remove_punctuation_and_white_space(&contents);
+
+                if is_levenshtein_distance_err(rule, w) {
                     let start = sentence_offset + word_offset + (i * 1); // account for spaces
                     let end = start + contents.len();
 
                     issues.push(StyleIssue {
-                        contents: contents.to_string(),
+                        contents: w.to_string(),
                         suggestion: rule.to_string(),
-                        span: [start, end],
+                        span: [start + l, end - r],
                         error: ErrorKind::MissingHyphenation,
                     });
                 }
@@ -306,14 +283,13 @@ fn check_hyphen_instead_of_space(rule: &str, test_str: &str) -> Vec<StyleIssue> 
         return vec![];
     }
     let mut issues = Vec::new();
-    let rule_with_hyphens = rule.replace(' ', "-");
 
     for sentence in test_str.split('.') {
         let words: Vec<&str> = sentence.split(' ').collect();
 
         // Check each word to see if it's hyphenated when it should have spaces
         for contents in words {
-            if contents.contains('-') && compare_to_rule(&rule, contents) {
+            if contents.contains('-') && is_levenshtein_distance_err(&rule, contents) {
                 issues.push(StyleIssue {
                     contents: contents.to_string(),
                     suggestion: rule.to_string(),
@@ -328,35 +304,63 @@ fn check_hyphen_instead_of_space(rule: &str, test_str: &str) -> Vec<StyleIssue> 
 
 fn check_extra_space_typo(rule: &str, test_str: &str) -> Vec<StyleIssue> {
     let mut issues = vec![];
-    let mut left = 0;
-    let mut right = 0;
-    for (l, r) in test_str.split(" ").tuple_windows() {
-        let phrase = format!("{l} {r}");
-        right += phrase.len();
-        if compare_to_rule(&rule, &phrase) {
+    let mut pos = 0;
+
+    for (left_word, right_word) in test_str.split(" ").tuple_windows() {
+        let (left_no_punc, _, _) = remove_punctuation_and_white_space(left_word);
+        if left_no_punc == rule {
+            continue;
+        }
+        let (right_no_punc, _, _) = remove_punctuation_and_white_space(right_word);
+        if right_no_punc == rule {
+            continue;
+        }
+
+        let phrase = format!("{left_word} {right_word}");
+        let right = pos + phrase.len();
+        let (w, l, r) = remove_punctuation_and_white_space(&phrase);
+
+        if is_levenshtein_distance_err(&rule, &phrase) {
             issues.push(StyleIssue {
-                contents: phrase,
+                contents: w.to_string(),
                 suggestion: rule.to_string(),
-                span: [0, 1],
+                span: [pos + l, right - r],
                 error: ErrorKind::ExtraSpaceTypo,
             });
         }
-        left += right + 1;
-        right += 1
+
+        pos += left_word.len() + 1; // Move past the first word and space
     }
     issues
 }
 
-fn compare_to_rule<'a>(rule: &'a str, test_str: &str) -> bool {
+fn is_levenshtein_distance_err<'a>(rule: &'a str, test_str: &str) -> bool {
     // Determine max error based on length of the rule
     let max_error = match rule.len() {
-        0..=4 => 1,  // 4 or fewer characters: 1 error
-        5..=8 => 2,  // 5-8 characters: 2 errors
-        9..=12 => 3, // 9-12 characters: 3 errors
-        _ => 4,      // 13+ characters: 4 errors
+        0..=4 => 1,
+        5..=8 => 2,
+        9..=12 => 3,
+        _ => 4,
     };
     let distance = levenshtein(rule, test_str);
     distance != 0 && distance <= max_error
+}
+
+fn remove_punctuation_and_white_space(word: &str) -> (&str, usize, usize) {
+    let punc_func = |c: &char| matches!(c, '.' | ',' | '"' | ' ');
+    let left_count = word.chars().take_while(punc_func).count();
+
+    let right_count = word.chars().rev().take_while(punc_func).count();
+
+    let start = left_count;
+    let end = word.len() - right_count;
+
+    if start >= end {
+        // All punctuation or empty
+        ("", left_count, right_count)
+    } else {
+        (&word[start..end], left_count, right_count)
+    }
 }
 
 #[cfg(test)]
@@ -366,10 +370,50 @@ mod tests {
     use std::collections::HashSet;
 
     #[rstest]
+    #[case::photodiode("opensource", "open-source", 0)]
+    #[case::macos("macOS", "macos", 1)]
+    #[case::mac_os_with_puctuation("macOS", "MacOS.", 1)]
+    fn test_capitalisation_errors(
+        #[case] rule: &str,
+        #[case] input: &str,
+        #[case] expected: usize,
+    ) {
+        let errors = check_capitalisation(rule, input);
+        assert_eq!(errors.len(), expected)
+    }
+
+    #[rstest]
+    #[case::macos("macOS", "macos", [0,5])]
+    #[case::macos_sentence("macOS", "I love macos", [7,12])]
+    fn test_capitalisation_span(
+        #[case] rule: &str,
+        #[case] input: &str,
+        #[case] expected: [usize; 2],
+    ) {
+        let errors: Vec<_> = check_capitalisation(rule, input)
+            .iter()
+            .map(|x| x.span)
+            .collect();
+        assert_eq!(errors[0], expected)
+    }
+
+    #[rstest]
+    #[case::photodiode_typo("photodiode", "photo-diode", 1)]
+    #[case::photodiode_typo("photodiode", "photoiodeo", 1)]
+    #[case::photodiode_typo("photodiode", "photodiodeo", 1)]
+    #[case::typo_hypen_short("a-a", "a-aa", 1)]
+    fn test_typo_errors(#[case] rule: &str, #[case] input: &str, #[case] expected: usize) {
+        let errors = check_typo_errors(rule, input);
+        assert_eq!(errors.len(), expected)
+    }
+
+    #[rstest]
     #[case::well_known_hyphen_typo("well-known", "This is a well known fact.", 1)]
     #[case::open_source_hyphen_typo("open-source", "oopen sourcee", 1)]
     #[case::open_source_hyphen_typo("open source", "open-source", 0)]
     #[case::weird_aa("a-a", "a-aa", 0)]
+    #[case::missing_hyphen_with_punctuation("open-source", "FFmpeg is an open-source project", 0)]
+
     fn test_missing_hyphens_error(
         #[case] rule: &str,
         #[case] input: &str,
@@ -387,6 +431,7 @@ mod tests {
     #[case::well_known_hyphen_typo("well-known", "This is a well known fact.", [10,20])]
     #[case::open_source_hyphen_typo("open-source", "oopen sourcee", [0,13])]
     #[case::well_known_hyphen_typo("well-known", "test .This is a well known fact.", [16,26])]
+    #[case::missing_hyphen_with_punctuation("cross-platform", "this is cross platform, agile software", [8,22])]
     fn test_missing_hyphens_error_span(
         #[case] rule: &str,
         #[case] input: &str,
@@ -401,6 +446,27 @@ mod tests {
     }
 
     #[rstest]
+    #[case::well_known_hyphen_typo("well-known", "This is a well known fact.", "well known")]
+    #[case::open_source_hyphen_typo("open-source", "oopen sourcee", "oopen sourcee")]
+    #[case::missing_hyphen_with_punctuation(
+        "cross-platform",
+        "this is cross platform, agile software",
+        "cross platform"
+    )]
+    fn test_missing_hyphens_error_contents(
+        #[case] rule: &str,
+        #[case] input: &str,
+        #[case] expected: &str,
+    ) {
+        let issues: Vec<_> = check_for_missing_hyphens(rule, input)
+            .iter()
+            .filter(|x| x.error == ErrorKind::MissingHyphenation)
+            .map(|x| x.contents.clone())
+            .collect();
+        assert_eq!(issues[0], expected);
+    }
+
+    #[rstest]
     #[case::photodiode("photodiode", "photo diode", 1)]
     #[case::photodiode_in_sentence("photodiode", "this is a photo diode", 1)]
     #[case::photodiode_in_sentence(
@@ -408,23 +474,8 @@ mod tests {
         "this is a photo diode. Photodiode. Photo diode",
         2
     )]
+    #[case::ok_sentence("photodiode", "this is a photodiode", 0)]
     fn test_extra_space_typo(#[case] rule: &str, #[case] input: &str, #[case] expected: usize) {
-        let issues: Vec<ErrorKind> = check_extra_space_typo(rule, input)
-            .iter()
-            .filter(|x| x.error == ErrorKind::ExtraSpaceTypo)
-            .map(|x| x.error)
-            .collect();
-        assert_eq!(issues.len(), expected);
-    }
-
-    #[rstest]
-    #[case::photodiode("photodiode", "photo diode", 1)]
-    #[case::photodiode_in_sentence("photodiode", "this is a photo diode", 1)]
-    fn test_extra_space_typo_span(
-        #[case] rule: &str,
-        #[case] input: &str,
-        #[case] expected: usize,
-    ) {
         let issues: Vec<ErrorKind> = check_extra_space_typo(rule, input)
             .iter()
             .filter(|x| x.error == ErrorKind::ExtraSpaceTypo)
@@ -498,25 +549,25 @@ mod tests {
     #[case::backticks_without("`physim`", "physim", vec![HashSet::from([ErrorKind::Typo])])]
     #[case::macos_lowercase("macOS", "macos", vec![HashSet::from([ErrorKind::Capitalisation])])]
     #[case::macos_in_compound("macOS", "physim-macos", vec![])]
-    #[case::hyphen_missing_simple("a-a", "aa", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
-    #[case::hyphen_missing_extra("a-a", "aaa", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::hyphen_missing_simple("a-a", "aa", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
+    #[case::hyphen_missing_extra("a-a", "aaa", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::hyphen_typo("a-a", "a-aa", vec![HashSet::from([ErrorKind::Typo])])]
-    #[case::simple_hyphen("a-b", "ab", vec![HashSet::from([ErrorKind::HyphenInsteadOfSpace])])]
+    #[case::simple_hyphen("a-b", "ab", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::multiple_hyphen_errors("a-b", "ab ab ab ab", vec![
-        HashSet::from([ErrorKind::HyphenInsteadOfSpace]),
-        HashSet::from([ErrorKind::HyphenInsteadOfSpace]),
-        HashSet::from([ErrorKind::HyphenInsteadOfSpace]),
-        HashSet::from([ErrorKind::HyphenInsteadOfSpace])
+        HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo]),
+        HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo]),
+        HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo]),
+        HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])
     ])]
-    #[case::three_part("a-b-c", "abc", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::three_part("a-b-c", "abc", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::correct("a-b", "a-b", vec![])]
-    #[case::hyphen_in_context("a-b", "ab should be written like a-b", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::hyphen_in_context("a-b", "ab should be written like a-b", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::longer_word("a-b", "abba", vec![])]
     #[case::different_word("a-b", "acab", vec![])]
-    #[case::space_version("a-b", "a b", vec![HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::HyphenInsteadOfSpace])])]
+    #[case::space_version("a-b", "a b", vec![HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation])])]
     #[case::partial_match("a-b", "a ba", vec![])]
     #[case::unrelated("a-b", "a banana", vec![])]
-    #[case::mixed_errors("a-b", "a ab", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::mixed_errors("a-b", "a ab", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::dots("a-b", "a.a", vec![])]
     #[case::sentence("a-b", "a. a", vec![])]
     #[case::ingaas_cap("InGaAs", "ingaas", vec![HashSet::from([ErrorKind::Capitalisation])])]
@@ -526,7 +577,9 @@ mod tests {
     #[case::photo_diode_typo("photo-diode", "photo diode", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
     #[case::open_source_typo("open-source", "open source", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
     #[case::open_source_double_typo("open-source", "oopen sourcee", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
-    #[case::open_source_hyphen_typo("open-source", "oopen-sourcee", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
+    #[case::open_source_hyphen_typo("open-source", "oopen-sourcee", vec![HashSet::from([ErrorKind::Typo])])]
+    #[case::command_line("command-line", "command line", vec![HashSet::from([ErrorKind::MissingHyphenation,ErrorKind::ExtraSpaceTypo])])]
+
     fn test_error_kind(
         #[case] rule: &str,
         #[case] input: &str,
@@ -590,7 +643,6 @@ mod e2e_tests {
     use rstest::rstest;
     use std::collections::HashSet;
 
-    /// Helper function to run multiple rules against text
     fn check_style_guide(rules: &[&str], text: &str) -> Vec<StyleIssueAggregate> {
         let mut all_issues = vec![];
         for rule in rules {
@@ -612,7 +664,7 @@ mod e2e_tests {
         &["open-source", "macOS", "FFmpeg"],
         "FFmpeg is an open source tool that works great on MacOS systems.",
         vec![
-            ("open source", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
+            ("open source", "open-source", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
             ("MacOS", "macOS", HashSet::from([ErrorKind::Capitalisation]))
         ]
     )]
@@ -620,16 +672,16 @@ mod e2e_tests {
         &["real-time", "cross-platform"],
         "Our realtime cross platform solution provides the best experience.",
         vec![
-            ("realtime", "real-time", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("realtime", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo]))
         ]
     )]
     #[case::typos_and_hyphenation(
         &["open-source", "photodiode"],
         "The oopen-sourcee photo diode sensor is amazing.",
         vec![
-            ("oopen-sourcee", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace, ErrorKind::Typo])),
-            ("photo diode", "photodiode", HashSet::from([ErrorKind::Typo]))
+            ("oopen-sourcee", "open-source", HashSet::from([ErrorKind::Typo])),
+            ("photo diode", "photodiode", HashSet::from([ErrorKind::ExtraSpaceTypo]))
         ]
     )]
     #[case::scientific_paper(
@@ -638,7 +690,7 @@ mod e2e_tests {
         vec![
             ("ingaas", "InGaAs", HashSet::from([ErrorKind::Capitalisation])),
             ("photo-diode", "photodiode", HashSet::from([ErrorKind::Typo])),
-            ("real time", "real-time", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("real time", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo]))
         ]
     )]
     #[case::complex_document(
@@ -647,12 +699,12 @@ mod e2e_tests {
          processing and is cross platform, running on ffmpeg systems and MacOS. \
          The open source community actively maintains it.",
         vec![
-            ("opensource", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("realtime", "real-time", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
+            ("opensource", "open-source", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
+            ("realtime", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation])),
             ("ffmpeg", "FFmpeg", HashSet::from([ErrorKind::Capitalisation])),
             ("MacOS", "macOS", HashSet::from([ErrorKind::Capitalisation])),
-            ("open source", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("open source", "open-source", HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::no_errors(
@@ -664,18 +716,18 @@ mod e2e_tests {
         &["open-source"],
         "opensource software is great. I love opensource projects. opensource forever!",
         vec![
-            ("opensource", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("opensource", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("opensource", "open-source", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("opensource", "open-source", HashSet::from([ErrorKind::Typo, ErrorKind::MissingHyphenation])),
+            ("opensource", "open-source", HashSet::from([ErrorKind::Typo, ErrorKind::MissingHyphenation])),
+            ("opensource", "open-source", HashSet::from([ErrorKind::Typo, ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::marketing_copy(
         &["cloud-native", "state-of-the-art", "best-in-class"],
         "Our cloudnative, state of the art, best in class solution delivers results.",
         vec![
-            ("cloudnative", "cloud-native", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("state of the art", "state-of-the-art", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("best in class", "best-in-class", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("cloudnative", "cloud-native", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
+            ("state of the art", "state-of-the-art", HashSet::from([ErrorKind::MissingHyphenation])),
+            ("best in class", "best-in-class", HashSet::from([ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::readme_file(
@@ -683,10 +735,10 @@ mod e2e_tests {
         "# Installation\n\nThis cross platform command line tool works on macos, \
          Linux, and Windows. Download and run the commandline installer.",
         vec![
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
-            ("command line", "command-line", HashSet::from([ErrorKind::HyphenInsteadOfSpace])),
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
+            ("command line", "command-line", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
             ("macos", "macOS", HashSet::from([ErrorKind::Capitalisation])),
-            ("commandline", "command-line", HashSet::from([ErrorKind::HyphenInsteadOfSpace]))
+            ("commandline", "command-line", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo]))
         ]
     )]
     fn test_style_guide_e2e(
