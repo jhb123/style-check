@@ -1,6 +1,5 @@
 /// TODO:
-/// - remove leading/trailing puctuation from all types of matches
-/// - add checks for NASA/N.A.S.A
+/// - deal with whitespace characters like newline, tab, \r
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -20,8 +19,9 @@ enum ErrorKind {
     HyphenInsteadOfSpace,
     MissingHyphenation,
     ExtraSpaceTypo,
-    ExtraHyphenTypo,
     Typo,
+    ExtraAbbreviation,
+    MissingAbbreviation
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -158,11 +158,13 @@ fn main() {
 fn find_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
     let mut all_issues = HashSet::new();
 
-    all_issues.extend(check_typo_errors(rule, test_str));
-    all_issues.extend(check_for_missing_hyphens(rule, test_str));
-    all_issues.extend(check_extra_space_typo(rule, test_str));
-    all_issues.extend(check_hyphen_instead_of_space(rule, test_str));
-    all_issues.extend(check_capitalisation(rule, test_str));
+    all_issues.extend(check_typo_errors(rule, &test_str));
+    all_issues.extend(check_for_missing_hyphens(rule, &test_str));
+    all_issues.extend(check_extra_space_typo(rule, &test_str));
+    all_issues.extend(check_hyphen_instead_of_space(rule, &test_str));
+    all_issues.extend(check_capitalisation(rule, &test_str));
+    all_issues.extend(check_missing_abbriviation(rule, &test_str));
+    all_issues.extend(check_extra_abbriviation(rule, &test_str));
     all_issues.into_iter().collect()
 }
 
@@ -363,6 +365,59 @@ fn remove_punctuation_and_white_space(word: &str) -> (&str, usize, usize) {
     }
 }
 
+fn check_missing_abbriviation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
+    if !rule.contains(".") {
+        return vec![];
+    }
+    let mut issues = vec![];
+    let words = test_str.split(" ");
+    let check = rule.replace(".", "").to_lowercase();
+    let mut left = 0;
+    for word in words {
+        let (w, _, _) = remove_punctuation_and_white_space(word);
+        if w.to_lowercase() == check {
+            if word != rule {
+                let issue = StyleIssue {
+                    contents: w.to_string(),
+                    suggestion: rule.to_string(),
+                    span: [left, left + word.len()],
+                    error: ErrorKind::MissingAbbreviation,
+                };
+                issues.push(issue);
+            }
+        }
+        left += word.len() + 1;
+    }
+    issues
+}
+
+fn check_extra_abbriviation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
+    let mut issues = vec![];
+    let words = test_str.split(" ");
+    let mut left = 0;
+    for word in words {
+        let (w, _, _) = remove_punctuation_and_white_space(word);
+        if !w.contains("."){
+            continue;
+        }
+        let word_nomalised = w.replace(".", "").to_lowercase();
+        if word_nomalised == rule.to_lowercase() {
+            if word != rule {
+                let issue = StyleIssue {
+                    contents: w.to_string(),
+                    suggestion: rule.to_string(),
+                    span: [left, left + word.len()],
+                    error: ErrorKind::ExtraAbbreviation,
+                };
+                issues.push(issue);
+            }
+        }
+        left += word.len() + 1;
+    }
+    issues
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,13 +549,49 @@ mod tests {
         #[case] input: &str,
         #[case] expected: usize,
     ) {
-        let issues: Vec<ErrorKind> = check_hyphen_instead_of_space(rule, input)
-            .iter()
-            .filter(|x| x.error == ErrorKind::HyphenInsteadOfSpace)
-            .map(|x| x.error)
-            .collect();
+        let issues: Vec<ErrorKind> = check_hyphen_instead_of_space(rule, input).iter().map(|x| x.error).collect();
         assert_eq!(issues.len(), expected);
     }
+
+    #[rstest]
+    #[case::nasa("NASA", "N.A.S.A", 1)]
+    #[case::nasa("NASA", "n.A.s.A", 1)]
+    #[case::nasa_sentence("NASA", "N.A.S.A is a space organisation", 1)]
+    #[case::nasa_end_of_sentence("NASA", "N.A.S.A.", 1)]
+    #[case::open_source_hyphen_typo("NSA", "N.A.S.A is a space organisation", 0)]
+    #[case::multiple_occurrences("NASA", "N.A.S.A works with N.A.S.A scientists.", 2)]
+    fn test_extra_abbrevitaion(
+        #[case] rule: &str,
+        #[case] input: &str,
+        #[case] expected: usize,
+    ) {
+        let issues: Vec<ErrorKind> = check_extra_abbriviation(rule, input).iter().map(|x| x.error).collect();
+        assert_eq!(issues.len(), expected);
+    }
+
+    #[rstest]
+    #[case::nasa_missing_abbr("N.A.S.A", "NASA", 1)] // plain form, abbreviation expected
+    #[case::nasa_lowercase_missing("N.A.S.A", "nasa", 1)] // lowercase version still counts as missing
+    #[case::nasa_in_sentence("N.A.S.A", "NASA is a space organisation", 1)] // inside a sentence
+    #[case::nasa_with_period("N.A.S.A", "NASA.", 1)] // end of sentence
+    #[case::unrelated_word("N.S.A", "NASA is a space organisation", 0)] // different word, no issue
+    #[case::multiple_occurrences("N.A.S.A", "NASA works with NASA scientists.", 2)] // multiple missing abbreviations
+    #[case::mixed_case_abbr("N.A.S.A", "N.a.S.a", 0)] // abbreviation in mixed case still okay
+    #[case::abbr_in_sentence("N.A.S.A", "The N.A.S.A team won.", 0)] // proper abbreviation used
+    #[case::abbr_in_parentheses("N.A.S.A", "(N.A.S.A)", 0)] // proper abbreviation inside parentheses
+    #[case::word_with_punctuation("N.A.S.A", "NASA,", 1)] // followed by punctuation
+    #[case::word_with_unicode_periods("N.A.S.A", "N․A․S․A․", 0)] // correct Unicode abbreviation form
+    #[case::mixed_content("N.A.S.A", "NASA (N.A.S.A)", 1)] // both appear — only one missing
+    fn test_missing_abbriviation(
+        #[case] rule: &str,
+        #[case] input: &str,
+        #[case] expected: usize,
+    ) {
+        let issues: Vec<ErrorKind> =
+            check_missing_abbriviation(rule, input).iter().map(|x| x.error).collect();
+        assert_eq!(issues.len(), expected);
+    }
+
 
     #[rstest]
     #[case::ffmpeg_lowercase("FFmpeg", "ffmpeg is software", vec!["ffmpeg"])]
@@ -534,6 +625,10 @@ mod tests {
     #[case::open_source_space("open-source", "open source", vec!["open source"])]
     #[case::open_source_typo("open-source", "oopen sourcee", vec!["oopen sourcee"])]
     #[case::open_source_hyphen_typo("open-source", "oopen-sourcee", vec!["oopen-sourcee"])]
+    #[case::nasa_lower_case("NASA", "nasa", vec!["nasa"])]
+    #[case::nasa_missing_dots("N.A.S.A", "nasa", vec!["nasa"])]
+    #[case::nasa_extra_dots("NASA", "N.A.S.A", vec!["N.A.S.A"])]
+    #[case::nasa_lower_case_missing_dots("N.A.S.A", "nasa", vec!["nasa"])]
     fn test_error(#[case] rule: &str, #[case] input: &str, #[case] expected: Vec<&str>) {
         let issues: Vec<StyleIssue> = find_errors(rule, input);
         let aggregrated: Vec<StyleIssueAggregate> = aggregate_errors(issues);
