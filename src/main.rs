@@ -4,7 +4,7 @@ use std::{
 };
 
 use clap::{Arg, ArgAction, command};
-use style_check::{StyleIssueAggregate, find_error_spans, is_text};
+use style_check::{StyleIssueAggregate, is_text, style_check};
 
 fn main() {
     let matches = command!()
@@ -46,5 +46,5 @@ fn parse_rules_file(config: &PathBuf) -> Vec<String> {
 
 fn get_errors_in_file(file: &Path, rules: &[String]) -> Vec<StyleIssueAggregate> {
     let contents = fs::read_to_string(file).expect("can't read file");
-    find_error_spans(&contents, rules)
+    style_check(&contents, rules)
 }
