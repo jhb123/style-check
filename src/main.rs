@@ -31,8 +31,7 @@ fn main() {
         .collect::<Vec<_>>();
 
     let config = matches.get_one::<PathBuf>("config").unwrap();
-    let binding = fs::read_to_string(config).unwrap();
-    let rules: Vec<&str> = binding.split("\n").collect();
+    let rules = parse_rules_file(config);
     let mut errors = vec![];
     for file in files {
         errors.extend(get_errors_in_file(file, &rules));
@@ -40,7 +39,12 @@ fn main() {
     println!("{:?}", errors);
 }
 
-fn get_errors_in_file(file: &Path, rules: &[&str]) -> Vec<StyleIssueAggregate> {
+fn parse_rules_file(config: &PathBuf) -> Vec<String> {
+    let rule_file_contents = fs::read_to_string(config).unwrap();
+    rule_file_contents.lines().map(|s| s.to_string()).collect()
+}
+
+fn get_errors_in_file(file: &Path, rules: &[String]) -> Vec<StyleIssueAggregate> {
     let contents = fs::read_to_string(file).expect("can't read file");
     find_error_spans(&contents, rules)
 }

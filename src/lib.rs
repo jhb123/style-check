@@ -38,7 +38,7 @@ pub struct StyleIssueAggregate {
     errors: HashSet<ErrorKind>,
 }
 
-pub fn find_error_spans(contents: &str, rules: &[&str]) -> Vec<StyleIssueAggregate> {
+pub fn find_error_spans(contents: &str, rules: &[String]) -> Vec<StyleIssueAggregate> {
     let mut errors = vec![];
     for rule in rules {
         errors.extend(find_errors(rule, contents));
