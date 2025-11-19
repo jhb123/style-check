@@ -4,7 +4,7 @@ use std::{
 };
 
 use clap::{Arg, ArgAction, command};
-use style_check::{StyleIssueAggregate, is_text, style_check};
+use style_check::{is_text, style_check};
 
 fn main() {
     let matches = command!()
@@ -32,11 +32,10 @@ fn main() {
 
     let config = matches.get_one::<PathBuf>("config").unwrap();
     let rules = parse_rules_file(config);
-    let mut errors = vec![];
     for file in files {
-        errors.extend(get_errors_in_file(file, &rules));
+        let fixed = get_errors_in_file(file, &rules);
+        print!("{fixed}");
     }
-    println!("{:?}", errors);
 }
 
 fn parse_rules_file(config: &PathBuf) -> Vec<String> {
@@ -44,7 +43,19 @@ fn parse_rules_file(config: &PathBuf) -> Vec<String> {
     rule_file_contents.lines().map(|s| s.to_string()).collect()
 }
 
-fn get_errors_in_file(file: &Path, rules: &[String]) -> Vec<StyleIssueAggregate> {
+fn get_errors_in_file(file: &Path, rules: &[String]) -> String {
     let contents = fs::read_to_string(file).expect("can't read file");
-    style_check(&contents, rules)
+    let mut issues = style_check(&contents, rules);
+    
+    // Sort by span start in reverse order so we can apply fixes without invalidating spans
+    issues.sort_by_key(|issue| std::cmp::Reverse(issue.span[0]));
+    
+    let mut result = contents;
+    for issue in issues {
+        let [start, end] = issue.span;
+        if end <= result.len() {
+            result.replace_range(start..end, &issue.suggestion);
+        }
+    }
+    result
 }
