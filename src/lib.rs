@@ -15,6 +15,7 @@ pub enum ErrorKind {
     HyphenInsteadOfSpace,
     MissingHyphenation,
     ExtraSpaceTypo,
+    ExtraHyphenTypo,
     Typo,
     ExtraAbbreviation,
     MissingAbbreviation,
@@ -123,7 +124,7 @@ mod style_guide_tests {
     #[case::hyphen_in_context("a-b", "ab should be written like a-b", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
     #[case::longer_word("a-b", "abba", vec![])]
     #[case::different_word("a-b", "acab", vec![])]
-    #[case::space_version("a-b", "a b", vec![HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation])])]
+    #[case::space_version("a-b", "a b", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
     #[case::partial_match("a-b", "a ba", vec![])]
     #[case::unrelated("a-b", "a banana", vec![])]
     #[case::mixed_errors("a-b", "a ab", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])])]
@@ -131,14 +132,16 @@ mod style_guide_tests {
     #[case::sentence("a-b", "a. a", vec![])]
     #[case::ingaas_cap("InGaAs", "ingaas", vec![HashSet::from([ErrorKind::Capitalisation])])]
     #[case::photodiode_cap_ok("photodiode", "Photodiode", vec![])]
+    #[case::ingaas_compound("InGaAs photodiode", "ingaas photo-diode", vec![HashSet::from([ErrorKind::ExtraHyphenTypo])])]
     #[case::photodiode_space_error("photodiode", "photo diode", vec![HashSet::from([ErrorKind::ExtraSpaceTypo])])]
     #[case::photodiode_hyphen_error("photodiode", "photo-diode", vec![HashSet::from([ErrorKind::Typo])])]
-    #[case::photo_diode_typo("photo-diode", "photo diode", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
-    #[case::open_source_typo("open-source", "open source", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
-    #[case::open_source_double_typo("open-source", "oopen sourcee", vec![HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])])]
+    #[case::photo_diode_typo("photo-diode", "photo diode", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::open_source_typo("open-source", "open source", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::open_source_double_typo("open-source", "oopen sourcee", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
     #[case::open_source_hyphen_typo("open-source", "oopen-sourcee", vec![HashSet::from([ErrorKind::Typo])])]
-    #[case::command_line("command-line", "command line", vec![HashSet::from([ErrorKind::MissingHyphenation,ErrorKind::ExtraSpaceTypo])])]
-
+    #[case::command_line("command-line", "command line", vec![HashSet::from([ErrorKind::MissingHyphenation])])]
+    #[case::full_stack_hyphen("full stack", "Developing a full-stack video processing application", vec![HashSet::from([ErrorKind::HyphenInsteadOfSpace, ErrorKind::Typo, ErrorKind::ExtraHyphenTypo])])]
+    #[case::full_stack_space("full stack", "Developing a fullstack video processing application", vec![HashSet::from([ErrorKind::Typo])])]
     fn test_error_kind(
         #[case] rule: &str,
         #[case] input: &str,
@@ -171,7 +174,7 @@ mod style_guide_tests {
         &["open-source", "macOS", "FFmpeg"],
         "FFmpeg is an open source tool that works great on MacOS systems.",
         vec![
-            ("open source", "open-source", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
+            ("open source", "open-source", HashSet::from([ErrorKind::MissingHyphenation])),
             ("MacOS", "macOS", HashSet::from([ErrorKind::Capitalisation]))
         ]
     )]
@@ -180,7 +183,7 @@ mod style_guide_tests {
         "Our realtime cross platform solution provides the best experience.",
         vec![
             ("realtime", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo]))
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::typos_and_hyphenation(
@@ -197,7 +200,7 @@ mod style_guide_tests {
         vec![
             ("ingaas", "InGaAs", HashSet::from([ErrorKind::Capitalisation])),
             ("photo-diode", "photodiode", HashSet::from([ErrorKind::Typo])),
-            ("real time", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo]))
+            ("real time", "real-time", HashSet::from([ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::complex_document(
@@ -208,10 +211,10 @@ mod style_guide_tests {
         vec![
             ("opensource", "open-source", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
             ("realtime", "real-time", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo])),
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation])),
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation])),
             ("ffmpeg", "FFmpeg", HashSet::from([ErrorKind::Capitalisation])),
             ("MacOS", "macOS", HashSet::from([ErrorKind::Capitalisation])),
-            ("open source", "open-source", HashSet::from([ErrorKind::ExtraSpaceTypo, ErrorKind::MissingHyphenation]))
+            ("open source", "open-source", HashSet::from([ErrorKind::MissingHyphenation]))
         ]
     )]
     #[case::no_errors(
@@ -242,8 +245,8 @@ mod style_guide_tests {
         "# Installation\n\nThis cross platform command line tool works on macos, \
          Linux, and Windows. Download and run the commandline installer.",
         vec![
-            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
-            ("command line", "command-line", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::ExtraSpaceTypo])),
+            ("cross platform", "cross-platform", HashSet::from([ErrorKind::MissingHyphenation])),
+            ("command line", "command-line", HashSet::from([ErrorKind::MissingHyphenation])),
             ("macos", "macOS", HashSet::from([ErrorKind::Capitalisation])),
             ("commandline", "command-line", HashSet::from([ErrorKind::MissingHyphenation, ErrorKind::Typo]))
         ]

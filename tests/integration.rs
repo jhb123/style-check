@@ -10,7 +10,6 @@ fn test_help() {
 }
 
 #[test]
-#[ignore = "known failing test; enable once fixed"]
 fn test_one_file() {
     let resources = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/resources");
 
