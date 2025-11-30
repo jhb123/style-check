@@ -46,10 +46,10 @@ fn parse_rules_file(config: &PathBuf) -> Vec<String> {
 fn get_errors_in_file(file: &Path, rules: &[String]) -> String {
     let contents = fs::read_to_string(file).expect("can't read file");
     let mut issues = style_check(&contents, rules);
-    
+
     // Sort by span start in reverse order so we can apply fixes without invalidating spans
     issues.sort_by_key(|issue| std::cmp::Reverse(issue.span[0]));
-    
+
     let mut result = contents;
     for issue in issues {
         let [start, end] = issue.span;
