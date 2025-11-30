@@ -138,7 +138,7 @@ fn check_hyphen_instead_of_space(rule: &str, test_str: &str) -> Vec<StyleIssue> 
 
     let mut content_offset = 0;
     for contents in test_str.split(' ') {
-        let (word, l, _) = remove_punctuation_and_white_space(&contents);
+        let (word, l, _) = remove_punctuation_and_white_space(contents);
         if word.contains('-') && is_levenshtein_distance_err(rule, contents) {
             issues.push(StyleIssue {
                 contents: word.to_string(),
@@ -214,7 +214,7 @@ fn check_extra_hyphen_typo(rule: &str, test_str: &str) -> Vec<StyleIssue> {
             let (w, l, r) = remove_punctuation_and_white_space(&phrase);
 
             // Check if the phrase contains a hyphen and matches the rule
-            if w.contains('-') && is_levenshtein_distance_err(rule, &w) {
+            if w.contains('-') && is_levenshtein_distance_err(rule, w) {
                 issues.push(StyleIssue {
                     contents: w.to_string(),
                     suggestion: rule.to_string(),
