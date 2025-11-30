@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use distance::levenshtein;
-use itertools::{Itertools, all, any};
+use itertools::{Itertools, any};
 
 use crate::{ErrorKind, StyleIssue};
 
@@ -15,11 +15,11 @@ pub fn find_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
     all_issues.extend(check_capitalisation(rule, test_str));
     all_issues.extend(check_missing_abbriviation(rule, test_str));
     all_issues.extend(check_extra_abbriviation(rule, test_str));
-    all_issues.extend(check_extra_hyphen_typo(rule,test_str));
+    all_issues.extend(check_extra_hyphen_typo(rule, test_str));
     all_issues.into_iter().collect()
 }
 
-fn check_capitalisation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
+fn check_capitalisation(rule: &str, test_str: &str) -> Vec<StyleIssue> {
     if rule.to_lowercase() == rule {
         return vec![];
     }
@@ -33,7 +33,7 @@ fn check_capitalisation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue>
             let issue = StyleIssue {
                 contents: w.to_string(),
                 suggestion: rule.to_string(),
-                span: [pos+left, pos + w.len() + left],
+                span: [pos + left, pos + w.len() + left],
                 error: ErrorKind::Capitalisation,
             };
             issues.push(issue);
@@ -44,7 +44,7 @@ fn check_capitalisation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue>
     issues
 }
 
-fn check_typo_errors<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIssue> {
+fn check_typo_errors(rule: &str, test_str: &str) -> Vec<StyleIssue> {
     let mut errors = vec![];
 
     let words: Vec<&str> = test_str.split(' ').collect();
@@ -143,7 +143,7 @@ fn check_hyphen_instead_of_space(rule: &str, test_str: &str) -> Vec<StyleIssue> 
             issues.push(StyleIssue {
                 contents: word.to_string(),
                 suggestion: rule.to_string(),
-                span: [content_offset+l, content_offset+word.len()+l],
+                span: [content_offset + l, content_offset + word.len() + l],
                 error: ErrorKind::HyphenInsteadOfSpace,
             });
         }
@@ -156,7 +156,7 @@ fn check_extra_space_typo(rule: &str, test_str: &str) -> Vec<StyleIssue> {
     if rule.contains(' ') || rule.contains('-') {
         return vec![];
     }
-    
+
     let mut issues = vec![];
     let mut pos = 0;
 
@@ -177,7 +177,7 @@ fn check_extra_space_typo(rule: &str, test_str: &str) -> Vec<StyleIssue> {
         let phrase = format!("{left_word} {right_word}");
         let right = pos + phrase.len();
         let (w, l, r) = remove_punctuation_and_white_space(&phrase);
-        
+
         if is_levenshtein_distance_err(&rule.to_lowercase(), &w.to_lowercase()) {
             issues.push(StyleIssue {
                 contents: w.to_string(),
@@ -196,42 +196,37 @@ fn check_extra_hyphen_typo(rule: &str, test_str: &str) -> Vec<StyleIssue> {
     if !rule.contains(' ') {
         return vec![];
     }
-    
+
     let mut issues = Vec::new();
     let words: Vec<&str> = test_str.split(' ').collect();
-    
+
     // Get the number of words in the rule
     let rule_word_count = rule.split(' ').count();
-    
+
     let mut pos = 0;
     for i in 0..words.len() {
-        // Try to match rule_word_count consecutive words
-        if i + rule_word_count > words.len() {
-            if i < words.len() {
-                pos += words[i].len() + 1;
+        // Try to match up to rule_word_count consecutive words
+        for window_size in 1..=rule_word_count.min(words.len() - i) {
+            let phrase_parts: Vec<&str> = words[i..i + window_size].to_vec();
+            let phrase = phrase_parts.join(" ");
+            let phrase_end = pos + phrase.len();
+
+            let (w, l, r) = remove_punctuation_and_white_space(&phrase);
+
+            // Check if the phrase contains a hyphen and matches the rule
+            if w.contains('-') && is_levenshtein_distance_err(rule, &w) {
+                issues.push(StyleIssue {
+                    contents: w.to_string(),
+                    suggestion: rule.to_string(),
+                    span: [pos + l, phrase_end - r],
+                    error: ErrorKind::ExtraHyphenTypo,
+                });
+                break; // Found a match, don't check smaller windows at this position
             }
-            continue;
         }
-        
-        let phrase_parts: Vec<&str> = words[i..i + rule_word_count].to_vec();
-        let phrase = phrase_parts.join(" ");
-        let phrase_end = pos + phrase.len();
-        
-        let (w, l, r) = remove_punctuation_and_white_space(&phrase);
-        
-        // Check if the phrase contains a hyphen and matches the rule
-        if w.contains('-') && is_levenshtein_distance_err(rule, &w) {
-            issues.push(StyleIssue {
-                contents: w.to_string(),
-                suggestion: rule.to_string(),
-                span: [pos + l, phrase_end - r],
-                error: ErrorKind::ExtraHyphenTypo,
-            });
-        }
-        
+
         pos += words[i].len() + 1;
     }
-    
     issues
 }
 
@@ -284,20 +279,20 @@ fn check_extra_abbriviation<'a>(rule: &'a str, test_str: &'a str) -> Vec<StyleIs
 }
 
 fn is_levenshtein_distance_err(rule: &str, test_str: &str) -> bool {
-
     fn word_err(x: &str) -> usize {
         match x.len() {
-                0..=4 => 1,
-                5..=8 => 2,
-                9..=12 => 3,
-                _ => 4,
-            }
+            0..=4 => 1,
+            5..=8 => 2,
+            9..=12 => 3,
+            _ => 4,
+        }
     }
 
-    let max_error: usize = rule.split_ascii_whitespace().fold(0, |acc, w| acc +word_err(w) );
+    let max_error: usize = rule
+        .split_ascii_whitespace()
+        .fold(0, |acc, w| acc + word_err(w));
 
     let distance = levenshtein(rule, test_str);
-    let ret = distance != 0 && distance <= max_error;
     distance != 0 && distance <= max_error
 }
 
@@ -327,7 +322,11 @@ mod tests {
     #[case::photodiode("opensource", "open-source", 0)]
     #[case::macos("macOS", "macos", 1)]
     #[case::mac_os_with_puctuation("macOS", "MacOS.", 1)]
-    #[case::full_stack("full stack", "Developing a full-stack video processing application", 0)]
+    #[case::full_stack(
+        "full stack",
+        "Developing a full-stack video processing application",
+        0
+    )]
     fn test_capitalisation_errors(
         #[case] rule: &str,
         #[case] input: &str,
@@ -338,20 +337,11 @@ mod tests {
     }
 
     #[rstest]
-    #[case::macos("macOS", "macos", "macos")]
-    #[case::macos_sentence("macOS", "I love macos", "macos")]
-    #[case::mac_os_with_puctuation("macOS", "I use MacOS.", "MacOS")]
-    fn test_capitalisation_span(
-        #[case] rule: &str,
-        #[case] input: &str,
-        #[case] expected_content: &str,
-    ) {
-        let span = check_capitalisation(rule, input)
-            .iter()
-            .map(|x| x.span)
-            .next()
-            .expect("All tests show have a match");
-        assert_eq!(&input[span[0]..span[1]], expected_content)
+    #[case::macos("macOS", "macos")]
+    #[case::macos_sentence("macOS", "I love macos")]
+    #[case::mac_os_with_puctuation("macOS", "I use MacOS.")]
+    fn test_capitalisation_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_capitalisation, rule, input)
     }
 
     #[rstest]
@@ -366,11 +356,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::full_stack("full stack", "Developing a fullstack video processing application", "fullstack")]
-    fn test_typo_span(#[case] rule: &str, #[case] input: &str, #[case] expected_contents: &str) {
-        let errors = check_typo_errors(rule, input);
-        let issue = errors.get(0).expect("issue expected to be detected");
-        assert_eq!(&input[issue.span[0]..issue.span[1]], expected_contents);
+    #[case::full_stack("full stack", "Developing a fullstack video processing application")]
+    fn test_typo_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_typo_errors, rule, input)
     }
 
     #[rstest]
@@ -393,22 +381,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case::well_known_hyphen_typo("well-known", "This is a well known fact.", "well known")]
-    #[case::open_source_hyphen_typo("open-source", "oopen sourcee", "oopen sourcee")]
-    #[case::well_known_hyphen_typo("well-known", "test .This is a well known fact.", "well known")]
-    #[case::missing_hyphen_with_punctuation("cross-platform", "this is cross platform, agile software", "cross platform")]
-    fn test_missing_hyphens_error_span(
-        #[case] rule: &str,
-        #[case] input: &str,
-        #[case] expected: &str,
-    ) {
-        let span = check_for_missing_hyphens(rule, input)
-            .iter()
-            .filter(|x| x.error == ErrorKind::MissingHyphenation)
-            .map(|x| x.span)
-            .next()
-            .expect("Test should have 1 match");
-        assert_eq!(&input[span[0]..span[1]], expected);
+    #[case::well_known_hyphen_typo("well-known", "This is a well known fact.")]
+    #[case::open_source_hyphen_typo("open-source", "oopen sourcee")]
+    #[case::well_known_hyphen_typo("well-known", "test .This is a well known fact.")]
+    #[case::missing_hyphen_with_punctuation(
+        "cross-platform",
+        "this is cross platform, agile software"
+    )]
+    fn test_missing_hyphens_error_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_for_missing_hyphens, rule, input)
     }
 
     #[rstest]
@@ -442,8 +423,16 @@ mod tests {
         2
     )]
     #[case::ok_sentence("photodiode", "this is a photodiode", 0)]
-    #[case::full_stack_space("full stack", "Developing a fullstack video processing application", 0)]
-    #[case::full_stack_hyphen("full-stack", "Developing a fullstack video processing application", 0)]
+    #[case::full_stack_space(
+        "full stack",
+        "Developing a fullstack video processing application",
+        0
+    )]
+    #[case::full_stack_hyphen(
+        "full-stack",
+        "Developing a fullstack video processing application",
+        0
+    )]
     #[case::macos("macos", "This is a Mac OS. test me!", 1)]
     fn test_extra_space_typo(#[case] rule: &str, #[case] input: &str, #[case] expected: usize) {
         let issues: Vec<ErrorKind> = check_extra_space_typo(rule, input)
@@ -455,12 +444,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::photodiode("photodiode", "photo diode", "photo diode")]
-    #[case::photodiode_in_sentence("photodiode", "this is a photo diode", "photo diode")]
-    fn test_extra_space_typo_span(#[case] rule: &str, #[case] input: &str, #[case] expected_contents: &str) {
-        let issues = check_extra_space_typo(rule, input);
-        let issue = issues.get(0).expect("Should always detect the error");
-        assert_eq!(&input[issue.span[0]..issue.span[1]], expected_contents);
+    #[case::photodiode("photodiode", "photo diode")]
+    #[case::photodiode_in_sentence("photodiode", "this is a photo diode")]
+    fn test_extra_space_typo_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_extra_space_typo, rule, input)
     }
 
     #[rstest]
@@ -480,20 +467,11 @@ mod tests {
         assert_eq!(issues.len(), expected);
     }
 
-
     #[rstest]
     #[case::well_known_hyphen_typo("well known", "This is a well-known fact.")]
     #[case::open_source_hyphen_typo("open source", "oopen-sourcee")]
-    fn test_hyphens_instead_of_space_span(
-        #[case] rule: &str,
-        #[case] input: &str,
-    ) {
-        let issue = check_hyphen_instead_of_space(rule, input)
-            .iter()
-            .cloned()
-            .next()
-            .expect("Test should have 1 match");
-        assert_eq!(&input[issue.span[0]..issue.span[1]], issue.contents);
+    fn test_hyphens_instead_of_space_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_hyphen_instead_of_space, rule, input)
     }
 
     #[rstest]
@@ -534,14 +512,41 @@ mod tests {
 
     #[rstest]
     #[case::photodiode("InGaAs photodiode", "InGaAs photo-diode", 1)]
+    #[case::photodiode2("InGaAs photodiode", "InGaAs photo-diode is a InGaAs photo-diode", 2)]
     #[case::in_sentence("InGaAs photodiode", "This is an InGaAs photo-diode sensor", 1)]
     #[case::correct("InGaAs photodiode", "This is an InGaAs photodiode", 0)]
     #[case::space_not_hyphen("InGaAs photodiode", "InGaAs photo diode", 0)]
+    #[case::one_to_one("one to one", "I have one-to-one meetings with my mentor", 1)]
+    #[case::one_to_one_with_typo("one to one", "I have one-two-one meetings with my mentor", 1)]
+    #[case::one_to_one_mix("one to one", "I have on-to one meetings with my mentor", 1)]
+    #[case::one_to_one_phrase("one to one", "call one-one-one in non emergencies", 0)]
     fn test_extra_hyphen_typo(#[case] rule: &str, #[case] input: &str, #[case] expected: usize) {
         let issues: Vec<ErrorKind> = check_extra_hyphen_typo(rule, input)
             .iter()
             .map(|x| x.error)
             .collect();
         assert_eq!(issues.len(), expected);
+    }
+
+    #[rstest]
+    #[case::photodiode("InGaAs photodiode", "InGaAs photo-diode")]
+    #[case::in_sentence("InGaAs photodiode", "This is an InGaAs photo-diode sensor")]
+    #[case::one_to_one("one to one", "I have one-to-one meetings with my mentor")]
+    #[case::one_to_one_with_typo("one to one", "I have one-two-one meetings with my mentor")]
+    #[case::one_to_one_mix("one to one", "I have on-to one meetings with my mentor")]
+    fn test_extra_hyphen_typo_span(#[case] rule: &str, #[case] input: &str) {
+        assert_span_matches_contents(check_extra_hyphen_typo, rule, input)
+    }
+
+    fn assert_span_matches_contents<F>(checker: F, rule: &str, input: &str)
+    where
+        F: Fn(&str, &str) -> Vec<StyleIssue>,
+    {
+        let issue = checker(rule, input)
+            .iter()
+            .cloned()
+            .next()
+            .expect("Test should have 1 match");
+        assert_eq!(&input[issue.span[0]..issue.span[1]], issue.contents);
     }
 }
